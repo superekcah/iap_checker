@@ -5,7 +5,9 @@ import time
 import re
 from typing import Optional
 
-from .config import APPSTORE_URL, IAP_LABELS, RATE_LIMIT_DELAY, SUPPORTED_COUNTRIES
+import httpx
+
+from .config import APPSTORE_URL, IAP_LABELS, RATE_LIMIT_DELAY, STOREFRONT_IDS, SUPPORTED_COUNTRIES, URL_COUNTRY_CODES
 from .errors import ScraperError
 from .models import IAPInfo
 
@@ -251,14 +253,61 @@ class AppStoreScraper:
         except Exception:
             return []
 
+    def _extract_iaps_from_api(self, app_id: str, country: str) -> list[IAPInfo]:
+        """Extract IAP items via Apple's JSON API using the storefront header."""
+        storefront = STOREFRONT_IDS.get(country.upper())
+        if not storefront:
+            return []
+
+        url_cc = URL_COUNTRY_CODES.get(country.upper(), country.lower())
+        url = f"{APPSTORE_URL}/{url_cc}/app/id{app_id}"
+        headers = {"X-Apple-Store-Front": storefront}
+
+        try:
+            resp = httpx.get(url, headers=headers, timeout=10)
+            if resp.status_code != 200:
+                return []
+
+            data = resp.json()
+            addons = data.get("pageData", {}).get("addOns", [])
+            if not addons:
+                return []
+
+            items = []
+            for addon in addons:
+                name = addon.get("name", "")
+                price_text = addon.get("price", "")
+                if not name:
+                    continue
+
+                price, currency = self._parse_price(price_text, country)
+                items.append(IAPInfo(
+                    iap_id=name.lower().replace(" ", "-"),
+                    name=name,
+                    price=price,
+                    currency=currency,
+                    iap_type=self._guess_iap_type(name, None),
+                ))
+            return items
+        except Exception:
+            return []
+
     def scrape_iaps(self, app_id: str, country: str = "US") -> list[IAPInfo]:
         """Scrape IAP prices for an app from its App Store web page.
 
-        Uses two extraction strategies:
-        1. Embedded JSON in <script id="serialized-server-data"> (preferred)
-        2. DOM-based extraction from the Information section (fallback)
+        Uses three extraction strategies:
+        1. Direct API with storefront header (fastest, bypasses geo-redirect)
+        2. Embedded JSON in <script id="serialized-server-data">
+        3. DOM-based extraction from the Information section (fallback)
         """
         time.sleep(self.delay)
+
+        # Strategy 1: Direct API (no browser needed)
+        items = self._extract_iaps_from_api(app_id, country)
+        if items:
+            return items
+
+        # Strategy 2 & 3: Playwright-based extraction (fallback)
         self._ensure_browser()
 
         url = self.get_app_url(app_id, country)
@@ -267,12 +316,10 @@ class AppStoreScraper:
             self._page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
             self._page.wait_for_load_state("networkidle", timeout=self.timeout_ms)
 
-            # Try JSON extraction first (most reliable)
             items = self._extract_iaps_from_json(self._page, country)
             if items:
                 return items
 
-            # Fall back to DOM extraction
             return self._extract_iaps_from_dom(self._page, country)
 
         except Exception as e:

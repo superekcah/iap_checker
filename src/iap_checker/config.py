@@ -27,6 +27,26 @@ RATE_LIMIT_DELAY = 0.5
 CACHE_TTL_API = 3600
 CACHE_TTL_SCRAPER = 86400
 
+STOREFRONT_IDS = {
+    "US": "143441-1,29",
+    "CN": "143465-2,29",
+    "JP": "143462-1,29",
+    "KR": "143466-2,29",
+    "HK": "143463-2,29",
+    "TW": "143470-2,29",
+    "SG": "143464-2,29",
+    "UK": "143444-2,29",
+    "DE": "143443-2,29",
+    "FR": "143442-2,29",
+    "AU": "143460-2,29",
+    "CA": "143455-6,29",
+    "TR": "143480-2,29",
+}
+
+URL_COUNTRY_CODES = {
+    "UK": "gb",
+}
+
 IAP_LABELS = {
     "US": "In-App Purchases",
     "UK": "In-App Purchases",

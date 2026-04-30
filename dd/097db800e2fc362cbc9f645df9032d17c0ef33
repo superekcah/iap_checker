@@ -1,0 +1,25 @@
+src/iap_checker/scraper.py
+  7779f9f365f89606 8-10,256-294,298-301,304-310
+src/iap_checker/config.py
+  7779f9f365f89606 30-49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.3.4",
+  "base_commit_sha": "dd097db800e2fc362cbc9f645df9032d17c0ef33",
+  "prompts": {
+    "7779f9f365f89606": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c4edb148-98c5-4136-916d-c771d8bfbb75",
+        "model": "claude-opus-4-6"
+      },
+      "human_author": "Chengli XU",
+      "messages": [],
+      "total_additions": 73,
+      "total_deletions": 6,
+      "accepted_lines": 73,
+      "overriden_lines": 0
+    }
+  }
+}

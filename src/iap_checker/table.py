@@ -4,11 +4,12 @@ from typing import Optional
 
 from rich.console import Console
 from rich.table import Table
-from rich.text import Text
 
 from .exchange import ExchangeRateConverter
 from .models import AppInfo, IAPInfo, PriceComparison
 from .config import SUPPORTED_COUNTRIES
+
+TYPE_ORDER = ["subscription", "consumable", "non-consumable"]
 
 
 def _format_cny(amount: Optional[float]) -> str:
@@ -18,52 +19,96 @@ def _format_cny(amount: Optional[float]) -> str:
     return f"¥{amount:.2f}"
 
 
+def _build_app_cell(app: Optional[AppInfo], converter: Optional[ExchangeRateConverter]) -> str:
+    """Build a compare cell for the base app price."""
+    if app is None:
+        return "-"
+    if app.is_free:
+        return "Free"
+    if app.price is None:
+        return "-"
+
+    price_str = f"{app.price} {app.currency}"
+    cny_amount = converter.to_cny(app.price, app.currency) if converter else None
+    cny_str = _format_cny(cny_amount)
+    return f"{price_str} ({cny_str})"
+
+
 def format_price_comparison(
     comparison: PriceComparison,
     console: Console,
     converter: Optional[ExchangeRateConverter] = None,
 ) -> None:
-    """Format and print price comparison table."""
+    """Format and print a single compare table for app and IAP prices."""
+    countries = list(comparison.results.keys())
     table = Table(
         title=f"Price Comparison: {comparison.app_name}",
         show_header=True,
         header_style="bold cyan",
     )
-    table.add_column("Country", style="cyan")
-    table.add_column("App Name", style="white")
-    table.add_column("Price", justify="right", style="green")
-    table.add_column("Currency", justify="center")
-    table.add_column("Price (CNY)", justify="right", style="yellow")
-    table.add_column("Version", justify="center")
 
-    for country, info in comparison.results.items():
+    table.add_column("Item", style="white", width=30, no_wrap=False)
+    table.add_column("Type", justify="center", style="magenta")
+    for country in countries:
         country_info = SUPPORTED_COUNTRIES.get(country, {})
-        country_name = country_info.get("name", country)
-        if info.is_free:
-            price_str = "Free"
-            cny_str = "Free"
-        elif info.price is not None:
-            price_str = f"{info.price}"
-            cny_str = _format_cny(converter.to_cny(info.price, info.currency)) if converter else "-"
-        else:
-            price_str = "-"
-            cny_str = "-"
-        table.add_row(
-            f"{country} ({country_name})",
-            info.name[:30],
-            price_str,
-            info.currency,
-            cny_str,
-            info.version,
-        )
+        label = f"{country}\n{country_info.get('name', country)}"
+        table.add_column(label, justify="center", style="cyan")
+
+    table.add_row(
+        comparison.app_name[:30],
+        "App",
+        *[_build_app_cell(comparison.results.get(country), converter) for country in countries],
+    )
+
+    if comparison.iap_items:
+        for iap_type, iap_keys in _group_iap_keys(comparison.iap_items).items():
+            table.add_row(f"--- {iap_type.upper()} ---", "", *[""] * len(countries))
+            for name_lower, _ in iap_keys:
+                iap_by_country = _map_iaps_by_key(comparison.iap_items, name_lower, iap_type)
+                name = next(
+                    iap_by_country[country].name
+                    for country in countries
+                    if country in iap_by_country
+                )
+                cells = [
+                    _build_iap_cell(iap_by_country.get(country), converter)
+                    for country in countries
+                ]
+                table.add_row(name[:30], iap_type, *cells)
 
     console.print(table)
 
-    # Print IAP items if available — separate table per country
-    if comparison.iap_items:
-        for country, iaps in comparison.iap_items.items():
-            format_iap_prices(country, iaps, console, converter)
-            console.print()
+
+def _map_iaps_by_key(
+    iap_by_country: dict[str, list[IAPInfo]],
+    name_lower: str,
+    iap_type: str,
+) -> dict[str, IAPInfo]:
+    """Return country-to-IAP matches for a normalized IAP key."""
+    matches = {}
+    for country, iaps in iap_by_country.items():
+        for iap in iaps:
+            if iap.name.lower() == name_lower and iap.iap_type == iap_type:
+                matches[country] = iap
+    return matches
+
+
+def _group_iap_keys(
+    iap_by_country: dict[str, list[IAPInfo]],
+) -> dict[str, list[tuple[str, str]]]:
+    """Group unique IAP keys by type in display order."""
+    keys = {
+        (iap.name.lower(), iap.iap_type)
+        for iaps in iap_by_country.values()
+        for iap in iaps
+    }
+    by_type: dict[str, list[tuple[str, str]]] = {}
+    for key in sorted(keys, key=lambda k: (k[1], k[0])):
+        by_type.setdefault(key[1], []).append(key)
+
+    ordered_types = [iap_type for iap_type in TYPE_ORDER if iap_type in by_type]
+    ordered_types.extend(sorted(iap_type for iap_type in by_type if iap_type not in TYPE_ORDER))
+    return {iap_type: by_type[iap_type] for iap_type in ordered_types}
 
 
 def _build_iap_cell(iap: Optional[IAPInfo], converter: Optional[ExchangeRateConverter]) -> str:
@@ -104,7 +149,6 @@ def format_iap_comparison(
     sorted_keys = sorted(iap_map.keys(), key=lambda k: (k[1], k[0]))
 
     # Separate by type
-    TYPE_ORDER = ["subscription", "consumable", "non-consumable"]
     by_type: dict[str, list] = {}
     for key in sorted_keys:
         iap_type = key[1]

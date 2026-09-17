@@ -59,6 +59,15 @@ class TestAppStoreScraper:
         iap_type = scraper._guess_iap_type("Premium Monthly", "Subscribe for a month")
         assert iap_type == "subscription"
 
+    def test_guess_iap_type_subscription_from_offer_name(self, scraper):
+        """Test subscription detection from Apple's offer name duration token."""
+        assert scraper._guess_iap_type(
+            "ChatGPT Plus", "oai_chatgpt_plus_1999_1m"
+        ) == "subscription"
+        assert scraper._guess_iap_type(
+            "ChatGPT Plus", "oai_chatgpt_plus_20000_1y"
+        ) == "subscription"
+
     def test_guess_iap_type_consumable(self, scraper):
         """Test consumable type detection."""
         iap_type = scraper._guess_iap_type("100 Coins", "Get 100 coins")
@@ -186,6 +195,29 @@ class TestExtractIAPsFromJSON:
         assert len(items) == 1
         assert items[0].currency == "JPY"
 
+    def test_same_name_different_prices_get_distinct_fallback_ids(self, scraper):
+        """Fallback extraction must preserve multiple products with one display name."""
+        data = [{
+            "data": {
+                "shelfMapping": {
+                    "subscriptions": {
+                        "textPairs": [
+                            ["ChatGPT Plus", "$19.99"],
+                            ["ChatGPT Plus", "$200.00"],
+                        ]
+                    }
+                }
+            }
+        }]
+        page = self._make_page_with_json(data)
+
+        items = scraper._extract_iaps_from_json(page, "US")
+
+        assert [item.iap_id for item in items] == [
+            "chatgpt-plus",
+            "chatgpt-plus--2",
+        ]
+
 
 class TestExtractIAPsFromDOM:
     """Tests for DOM-based IAP extraction."""
@@ -296,6 +328,49 @@ class TestExtractIAPsFromDOM:
         assert items[0].name == "プレミアム"
         assert items[0].price == 3000.0
         assert items[0].currency == "JPY"
+
+
+class TestExtractIAPsFromAPI:
+    """Tests for storefront API extraction."""
+
+    @pytest.fixture
+    def scraper(self):
+        return AppStoreScraper(timeout=5)
+
+    def test_extracts_stable_ids_and_preserves_same_name_subscriptions(self, scraper):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {
+            "pageData": {
+                "addOns": [
+                    {
+                        "name": "ChatGPT Plus",
+                        "price": "₺999,99",
+                        "buyParams": (
+                            "productType=A&salableAdamId=6448311597&"
+                            "offerName=oai_chatgpt_plus_1999_1m"
+                        ),
+                    },
+                    {
+                        "name": "ChatGPT Plus",
+                        "price": "₺9.999,99",
+                        "buyParams": (
+                            "productType=A&salableAdamId=6745416289&"
+                            "offerName=oai_chatgpt_plus_20000_1y"
+                        ),
+                    },
+                ]
+            }
+        }
+
+        with patch("iap_checker.scraper.httpx.get", return_value=response):
+            items = scraper._extract_iaps_from_api("6448311069", "TR")
+
+        assert [item.iap_id for item in items] == ["6448311597", "6745416289"]
+        assert [item.price for item in items] == [999.99, 9999.99]
+        assert [item.iap_type for item in items] == [
+            "subscription",
+            "subscription",
+        ]
 
 
 class TestScrapeIAPsFallback:

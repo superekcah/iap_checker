@@ -3,7 +3,7 @@
 from unittest.mock import MagicMock
 
 from iap_checker.models import AppInfo, IAPInfo, PriceComparison
-from iap_checker.table import format_price_comparison
+from iap_checker.table import format_iap_comparison, format_price_comparison
 
 
 class StaticConverter:
@@ -128,4 +128,90 @@ def test_price_comparison_combines_app_and_iap_rows_by_country():
         "-",
         "",
         "6.0 CNY (¥6.00)",
+    ]
+
+
+def test_price_comparison_preserves_same_name_products_by_iap_id():
+    comparison = PriceComparison(
+        app_name="ChatGPT",
+        bundle_id="com.openai.chat",
+        developer="OpenAI",
+        results={
+            "US": _make_app(country="US", price=None, is_free=True),
+            "CN": _make_app(country="CN", price=None, is_free=True),
+        },
+        iap_items={
+            "US": [
+                _make_iap(
+                    iap_id="6448311597",
+                    name="ChatGPT Plus",
+                    price=19.99,
+                    iap_type="subscription",
+                ),
+                _make_iap(
+                    iap_id="6745416289",
+                    name="ChatGPT Plus",
+                    price=200.0,
+                    iap_type="subscription",
+                ),
+            ],
+            "CN": [
+                _make_iap(
+                    iap_id="6448311597",
+                    name="ChatGPT Plus",
+                    price=140.0,
+                    currency="CNY",
+                    iap_type="subscription",
+                ),
+            ],
+        },
+    )
+
+    table = _printed_table_for(comparison)
+
+    assert table.columns[0]._cells == [
+        "ChatGPT",
+        "--- SUBSCRIPTION ---",
+        "ChatGPT Plus [6448311597]",
+        "ChatGPT Plus [6745416289]",
+    ]
+    assert table.columns[2]._cells[-2:] == [
+        "19.99 USD (¥139.93)",
+        "200.0 USD (¥1400.00)",
+    ]
+    assert table.columns[3]._cells[-2:] == ["140.0 CNY (¥140.00)", "-"]
+
+
+def test_iap_comparison_preserves_same_name_products_by_iap_id():
+    console = MagicMock()
+    iap_by_country = {
+        "TR": [
+            _make_iap(
+                iap_id="6448311597",
+                name="ChatGPT Plus",
+                price=999.99,
+                currency="TRY",
+                iap_type="subscription",
+            ),
+            _make_iap(
+                iap_id="6745416289",
+                name="ChatGPT Plus",
+                price=9999.99,
+                currency="TRY",
+                iap_type="subscription",
+            ),
+        ]
+    }
+
+    format_iap_comparison(iap_by_country, console)
+
+    table = console.print.call_args.args[0]
+    assert table.columns[0]._cells == [
+        "--- SUBSCRIPTION ---",
+        "ChatGPT Plus [6448311597]",
+        "ChatGPT Plus [6745416289]",
+    ]
+    assert table.columns[1]._cells[-2:] == [
+        "999.99 TRY (-)",
+        "9999.99 TRY (-)",
     ]

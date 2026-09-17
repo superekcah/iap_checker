@@ -4,6 +4,7 @@ import json
 import time
 import re
 from typing import Optional
+from urllib.parse import parse_qs
 
 import httpx
 
@@ -70,11 +71,22 @@ class AppStoreScraper:
     def _guess_iap_type(self, name: str, description: Optional[str]) -> str:
         """Guess IAP type from name/description."""
         text = f"{name} {description or ''}".lower()
-        if "subscription" in text or "month" in text or "year" in text:
+        duration_token = re.search(
+            r"(?:^|[_-])\d+(?:m|mo|month|y|yr|year)s?(?:$|[_-])",
+            text,
+        )
+        if "subscription" in text or "month" in text or "year" in text or duration_token:
             return "subscription"
         if "pack" in text or "coin" in text or "gem" in text or "credit" in text:
             return "consumable"
         return "non-consumable"
+
+    def _fallback_iap_id(self, name: str, occurrences: dict[str, int]) -> str:
+        """Build an ordered fallback ID when Apple does not expose a product ID."""
+        base_id = name.lower().replace(" ", "-")
+        occurrences[base_id] = occurrences.get(base_id, 0) + 1
+        occurrence = occurrences[base_id]
+        return base_id if occurrence == 1 else f"{base_id}--{occurrence}"
 
     def _find_text_pairs(self, obj) -> list[list[str]]:
         """Recursively search JSON for textPairs arrays near IAP context."""
@@ -164,6 +176,7 @@ class AppStoreScraper:
             # Deduplicate while preserving order
             seen = set()
             items = []
+            occurrences: dict[str, int] = {}
             for pair in iap_pairs:
                 name, price_text = pair[0], pair[1]
                 key = (name, price_text)
@@ -173,7 +186,7 @@ class AppStoreScraper:
 
                 price, currency = self._parse_price(price_text, country)
                 items.append(IAPInfo(
-                    iap_id=name.lower().replace(" ", "-"),
+                    iap_id=self._fallback_iap_id(name, occurrences),
                     name=name,
                     price=price,
                     currency=currency,
@@ -226,6 +239,8 @@ class AppStoreScraper:
             # Get all li items
             li_items = target_dd.query_selector_all("li")
             items = []
+            seen = set()
+            occurrences: dict[str, int] = {}
             for li in li_items:
                 # Skip "Learn More" link items
                 if li.query_selector("a"):
@@ -239,9 +254,14 @@ class AppStoreScraper:
                     if not name or not price_text:
                         continue
 
+                    key = (name, price_text)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+
                     price, currency = self._parse_price(price_text, country)
                     items.append(IAPInfo(
-                        iap_id=name.lower().replace(" ", "-"),
+                        iap_id=self._fallback_iap_id(name, occurrences),
                         name=name,
                         price=price,
                         currency=currency,
@@ -274,19 +294,32 @@ class AppStoreScraper:
                 return []
 
             items = []
+            seen = set()
+            occurrences: dict[str, int] = {}
             for addon in addons:
                 name = addon.get("name", "")
                 price_text = addon.get("price", "")
                 if not name:
                     continue
 
+                buy_params = parse_qs(addon.get("buyParams", ""))
+                product_id = buy_params.get("salableAdamId", [None])[0]
+                offer_name = buy_params.get("offerName", [None])[0]
+
+                key = (product_id, name, price_text)
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                iap_id = product_id or self._fallback_iap_id(name, occurrences)
+
                 price, currency = self._parse_price(price_text, country)
                 items.append(IAPInfo(
-                    iap_id=name.lower().replace(" ", "-"),
+                    iap_id=iap_id,
                     name=name,
                     price=price,
                     currency=currency,
-                    iap_type=self._guess_iap_type(name, None),
+                    iap_type=self._guess_iap_type(name, offer_name),
                 ))
             return items
         except Exception:

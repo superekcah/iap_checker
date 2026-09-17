@@ -1,5 +1,6 @@
 """Rich table formatting for iap-checker."""
 
+from collections import Counter
 from typing import Optional
 
 from rich.console import Console
@@ -61,15 +62,21 @@ def format_price_comparison(
     )
 
     if comparison.iap_items:
+        display_names = _iap_display_names(comparison.iap_items)
+        duplicate_names = {
+            name
+            for name, count in Counter(
+                value.lower() for value in display_names.values()
+            ).items()
+            if count > 1
+        }
         for iap_type, iap_keys in _group_iap_keys(comparison.iap_items).items():
             table.add_row(f"--- {iap_type.upper()} ---", "", *[""] * len(countries))
-            for name_lower, _ in iap_keys:
-                iap_by_country = _map_iaps_by_key(comparison.iap_items, name_lower, iap_type)
-                name = next(
-                    iap_by_country[country].name
-                    for country in countries
-                    if country in iap_by_country
-                )
+            for iap_id in iap_keys:
+                iap_by_country = _map_iaps_by_key(comparison.iap_items, iap_id)
+                name = display_names[iap_id]
+                if name.lower() in duplicate_names:
+                    name = f"{name} [{iap_id}]"
                 cells = [
                     _build_iap_cell(iap_by_country.get(country), converter)
                     for country in countries
@@ -81,30 +88,44 @@ def format_price_comparison(
 
 def _map_iaps_by_key(
     iap_by_country: dict[str, list[IAPInfo]],
-    name_lower: str,
-    iap_type: str,
+    iap_id: str,
 ) -> dict[str, IAPInfo]:
     """Return country-to-IAP matches for a normalized IAP key."""
     matches = {}
     for country, iaps in iap_by_country.items():
         for iap in iaps:
-            if iap.name.lower() == name_lower and iap.iap_type == iap_type:
+            if iap.iap_id == iap_id:
                 matches[country] = iap
     return matches
 
 
+def _iap_display_names(
+    iap_by_country: dict[str, list[IAPInfo]],
+) -> dict[str, str]:
+    """Return the first display name seen for each stable IAP key."""
+    names = {}
+    for iaps in iap_by_country.values():
+        for iap in iaps:
+            names.setdefault(iap.iap_id, iap.name)
+    return names
+
+
 def _group_iap_keys(
     iap_by_country: dict[str, list[IAPInfo]],
-) -> dict[str, list[tuple[str, str]]]:
+) -> dict[str, list[str]]:
     """Group unique IAP keys by type in display order."""
-    keys = {
-        (iap.name.lower(), iap.iap_type)
-        for iaps in iap_by_country.values()
-        for iap in iaps
-    }
-    by_type: dict[str, list[tuple[str, str]]] = {}
-    for key in sorted(keys, key=lambda k: (k[1], k[0])):
-        by_type.setdefault(key[1], []).append(key)
+    display_names = _iap_display_names(iap_by_country)
+    iap_types = {}
+    for iaps in iap_by_country.values():
+        for iap in iaps:
+            iap_types.setdefault(iap.iap_id, iap.iap_type)
+
+    by_type: dict[str, list[str]] = {}
+    for iap_id in sorted(
+        iap_types,
+        key=lambda key: (iap_types[key], display_names[key].lower(), key),
+    ):
+        by_type.setdefault(iap_types[iap_id], []).append(iap_id)
 
     ordered_types = [iap_type for iap_type in TYPE_ORDER if iap_type in by_type]
     ordered_types.extend(sorted(iap_type for iap_type in by_type if iap_type not in TYPE_ORDER))
@@ -135,23 +156,38 @@ def format_iap_comparison(
     if not iap_by_country:
         return
 
-    # Collect all unique (name, type) pairs globally, keyed by name for deduplication
-    # Build: dict[(name_lower, iap_type)] -> {country: IAPInfo}
-    iap_map: dict[tuple[str, str], dict[str, IAPInfo]] = {}
+    # Collect all unique products globally by stable product ID and type.
+    # Build: dict[iap_id] -> {country: IAPInfo}
+    iap_map: dict[str, dict[str, IAPInfo]] = {}
     for country, iaps in iap_by_country.items():
         for iap in iaps:
-            key = (iap.name.lower(), iap.iap_type)
-            if key not in iap_map:
-                iap_map[key] = {}
-            iap_map[key][country] = iap
+            if iap.iap_id not in iap_map:
+                iap_map[iap.iap_id] = {}
+            iap_map[iap.iap_id][country] = iap
 
-    # Sort by name for consistent display
-    sorted_keys = sorted(iap_map.keys(), key=lambda k: (k[1], k[0]))
+    display_names = _iap_display_names(iap_by_country)
+    duplicate_names = {
+        name
+        for name, count in Counter(
+            value.lower() for value in display_names.values()
+        ).items()
+        if count > 1
+    }
+
+    # Sort by type and display name for consistent output.
+    sorted_keys = sorted(
+        iap_map.keys(),
+        key=lambda key: (
+            next(iter(iap_map[key].values())).iap_type,
+            display_names[key].lower(),
+            key,
+        ),
+    )
 
     # Separate by type
     by_type: dict[str, list] = {}
     for key in sorted_keys:
-        iap_type = key[1]
+        iap_type = next(iter(iap_map[key].values())).iap_type
         if iap_type not in by_type:
             by_type[iap_type] = []
         by_type[iap_type].append(key)
@@ -183,11 +219,13 @@ def format_iap_comparison(
             *[""] * len(countries),
         )
 
-        for name_lower, _ in by_type[iap_type]:
-            name = next(iap_map[(name_lower, iap_type)][c].name for c in countries if c in iap_map[(name_lower, iap_type)])
+        for iap_id in by_type[iap_type]:
+            name = display_names[iap_id]
+            if name.lower() in duplicate_names:
+                name = f"{name} [{iap_id}]"
             cells = []
             for country in countries:
-                iap = iap_map[(name_lower, iap_type)].get(country)
+                iap = iap_map[iap_id].get(country)
                 cells.append(_build_iap_cell(iap, converter))
             table.add_row(name[:28], *cells)
 
